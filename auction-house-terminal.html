@@ -29,6 +29,12 @@ nav { display: flex; gap: 4px; padding: 0 20px; background: var(--surface); bord
 nav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 10px 14px; color: var(--text-2); }
 nav button.on { color: var(--text); border-bottom-color: var(--gold); }
 main { padding: 16px 20px 40px; max-width: 1500px; margin: 0 auto; }
+.subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.subtabs button { border-radius: 999px; color: var(--text-2); } .subtabs button.on { color: var(--bg); background: var(--gold); border-color: var(--gold); font-weight: 600; }
+.subtabs small { opacity: .7; margin-left: 4px; }
+.out { background: none; border: 0; padding: 0; font-weight: 600; text-align: left; } .out:hover { text-decoration: underline; }
+.ext { color: var(--text-2) !important; margin-left: 6px; font-size: 12px; }
+.sum td { border: 0; padding: 3px 10px; } .sum tr:first-child td { padding-top: 10px; }
 .tab { display: none; } .tab.on { display: block; }
 .bar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 12px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
@@ -93,8 +99,8 @@ footer a { color: var(--s1); }
   </section>
 
   <section id="craft" class="tab">
+    <div id="cProfTabs" class="subtabs" role="tablist"></div>
     <div class="bar">
-      <label>Profession <select id="cProf"></select></label>
       <label>Price basis <select id="cBasis"><option value="minp">Lowest buyout</option><option value="mkt">Market value</option></select></label>
       <label>AH cut % <input id="cCut" type="number" min="0" max="100" step="0.5"></label>
       <label>Min product listed <input id="cMinQty" type="number" min="0" value="1"></label>
@@ -103,7 +109,7 @@ footer a { color: var(--s1); }
       <span id="cCount" class="muted"></span>
     </div>
     <div class="card tablewrap"><table id="cTable"></table></div>
-    <p class="muted" style="font-size:12px">Profit per craft = product price × quantity made × (1 − AH cut) − reagent cost. Tick ✓ on recipes you know. Sold / day and sale rate show demand: a big profit on something that rarely sells is not worth much. Enchants are left out because they make no tradable item. Click a row for the reagent breakdown; reagents not on the auction house (vendor items) get a price box there. Profit trend uses daily market values.</p>
+    <p class="muted" style="font-size:12px">Profit per craft = product price × quantity made × (1 − AH cut) − reagent cost. Tick ✓ on recipes you know. Sold / day and sale rate show demand: a big profit on something that rarely sells is not worth much. Enchants are left out because they make no tradable item. Click a recipe's name for its reagents and what each costs; reagents not on the auction house (vendor items) get a price box there. Profit trend uses daily market values.</p>
   </section>
 
   <section id="charts" class="tab">
@@ -387,7 +393,7 @@ function renderCraft() {
   $('#cCount').textContent = `${rows.length} recipes, ${priced} with a full price`;
   $('#cTable').innerHTML = headHtml(C_COLS, cSort) + '<tbody>' + (rows.slice(0, cSort.limit).map(c => `<tr class="row" data-key="${esc(c.key)}">
     <td><input type="checkbox" data-known="${esc(c.key)}" ${known.has(c.key) ? 'checked' : ''} title="I know this recipe"></td>
-    <td class="name">${itemLink(c.r.product, c.name)}${(c.r.qty || 1) > 1 ? ` <span class="muted">×${c.r.qty}</span>` : ''}</td><td>${esc(c.prof)}</td><td>${c.skill ?? '<span class="muted">–</span>'}</td>
+    <td class="name"><button class="out q${S.items.get(c.r.product)?.q ?? 1}" title="Show reagents and costs">${c.key === cOpen ? '▾' : '▸'} ${esc(c.name)}</button><a class="ext" href="${ITEM_URL(c.r.product)}" target="_blank" rel="noopener" title="Item page on Umbral Market">↗</a>${(c.r.qty || 1) > 1 ? ` <span class="muted">×${c.r.qty}</span>` : ''}</td><td>${esc(c.prof)}</td><td>${c.skill ?? '<span class="muted">–</span>'}</td>
     <td>${c.missing ? `<span class="muted" title="Open the row to enter a vendor price">${c.missing} reagent${c.missing > 1 ? 's' : ''} unpriced</span>` : gold(c.cost)}</td><td>${c.sell == null ? '<span class="muted">not listed</span>' : gold(c.sell)}</td>
     <td class="${c.profit > 0 ? 'up' : c.profit < 0 ? 'down' : ''}">${c.profit == null ? gold(null) : (c.profit > 0 ? '▲ ' : '▼ ') + gold(c.profit)}</td><td>${c.margin == null ? gold(null) : Math.round(c.margin) + '%'}</td><td>${c.qty.toLocaleString()}</td><td>${num(c.spd)}</td><td>${c.rate == null ? num(null) : Math.round(c.rate * 100) + '%'}</td><td>${spark(profitHistory(c.r, 14))}</td></tr>`
     + (c.key === cOpen ? `<tr class="detail"><td colspan="12">${craftDetail(c)}</td></tr>` : '')).join('') || `<tr><td colspan="12" class="empty">No recipes match.</td></tr>`)
@@ -407,7 +413,13 @@ function craftDetail(c) {
     const it = S.items.get(id), p = it ? priceOf(id, basis) : cfg.vendor[id];
     return `<tr><td class="name">${itemLink(id)}</td><td style="text-align:right">${n}</td><td>${it ? gold(p) : `<input type="number" min="0" step="0.01" data-vendor="${id}" value="${cfg.vendor[id] != null ? cfg.vendor[id] / 100 : ''}" placeholder="vendor price"> <span class="muted">silver each</span>`}</td><td>${p == null ? gold(null) : gold(p * n)}</td><td>${it ? it.qty.toLocaleString() + ' listed' : '<span class="muted">not on the AH</span>'}</td><td>${it ? pct(change(id, 7)) : ''}</td></tr>`;
   }).join('');
-  return `<table><thead><tr><th>Reagent</th><th style="text-align:right">Need</th><th>Each</th><th>Total</th><th>Supply</th><th>7 days</th></tr></thead><tbody>${rows}</tbody></table>
+  return `<table><thead><tr><th>Reagent</th><th style="text-align:right">Need</th><th>Each</th><th>Total</th><th>Supply</th><th>7 days</th></tr></thead><tbody>${rows}</tbody>
+    <tbody class="sum">
+      <tr><td colspan="3">Total reagent cost${c.missing ? ` <span class="muted">(${c.missing} unpriced)</span>` : ''}</td><td>${gold(c.cost)}</td><td colspan="2"></td></tr>
+      <tr><td colspan="3">Sells for${(c.r.qty || 1) > 1 ? ` <span class="muted">(${c.r.qty} × ${goldTxt(c.sell / c.r.qty)})</span>` : ''}</td><td>${c.sell == null ? '<span class="muted">not listed</span>' : gold(c.sell)}</td><td colspan="2"></td></tr>
+      <tr><td colspan="3">Auction house cut (${ahCut()}%)</td><td>${c.sell == null ? gold(null) : gold(-c.sell * ahCut() / 100)}</td><td colspan="2"></td></tr>
+      <tr><td colspan="3"><b>Profit per craft</b></td><td class="${c.profit > 0 ? 'up' : c.profit < 0 ? 'down' : ''}"><b>${gold(c.profit)}</b></td><td colspan="2"></td></tr>
+    </tbody></table>
     <div style="margin-top:10px"><button data-chart="${c.r.product}">Chart the product</button> <button data-chartall="${esc(c.key)}">Compare product with its reagents</button></div>`;
 }
 $('#craft').addEventListener('click', ev => {
@@ -415,11 +427,12 @@ $('#craft').addEventListener('click', ev => {
   if (t.dataset.known) { const k = isNaN(t.dataset.known) ? t.dataset.known : +t.dataset.known; cfg.known = t.checked ? [...cfg.known, k] : cfg.known.filter(x => x !== k); saveCfg(); return; }
   if (t.dataset.chart) return openChart(+t.dataset.chart);
   if (t.dataset.chartall) { const r = S.recipes.find(r => String(recipeKey(r)) === t.dataset.chartall); cfg.compare = [r.product, ...r.reagents.map(x => x[0]).filter(id => S.hist.mkt.has(id))].slice(0, COLORS.length); saveCfg(); return showTab('charts'); }
-  if (t.closest('a, input, button')) return;
+  if (t.closest('a, input, button:not(.out)')) return;
   const row = t.closest('tr.row'); if (row) { const k = isNaN(row.dataset.key) ? row.dataset.key : +row.dataset.key; cOpen = cOpen === k ? null : k; renderCraft(); }
 });
 $('#craft').addEventListener('change', ev => { const id = ev.target.dataset.vendor; if (!id) return; if (ev.target.value === '') delete cfg.vendor[id]; else cfg.vendor[id] = Math.round(+ev.target.value * 100); saveCfg(); renderCraft(); });
-const craftInputs = { cProf: 'prof', cBasis: 'basis' };
+const craftInputs = { cBasis: 'basis' };
+$('#cProfTabs').onclick = ev => { const b = ev.target.closest('button'); if (!b) return; cfg.prof = b.dataset.prof; saveCfg(); cSort.limit = 150; cOpen = null; renderProfTabs(); renderCraft(); };
 for (const [id, k] of Object.entries(craftInputs)) $('#' + id).oninput = ev => { cfg[k] = ev.target.value; saveCfg(); cSort.limit = 150; renderCraft(); };
 $('#cCut').oninput = ev => { cfg.cut = ev.target.value === '' ? null : +ev.target.value; saveCfg(); renderCraft(); };
 for (const id of ['cKnown', 'cMinQty', 'cSearch']) $('#' + id).oninput = () => renderCraft();
@@ -510,10 +523,14 @@ function showTab(name) {
   if (name === 'charts') renderCharts(); if (name === 'craft') renderCraft();
 }
 document.querySelector('nav').onclick = ev => { if (ev.target.dataset.tab) showTab(ev.target.dataset.tab); };
+function renderProfTabs() {
+  const n = {}; for (const r of S.recipes) n[r.profession] = (n[r.profession] || 0) + 1;
+  const profs = Object.entries(S.profs).filter(([k]) => n[k]).sort((a, b) => a[1].localeCompare(b[1]));
+  $('#cProfTabs').innerHTML = [['', 'All', S.recipes.length], ...profs.map(([k, v]) => [k, v, n[k]])].map(([k, v, c]) => `<button role="tab" data-prof="${esc(k)}" class="${cfg.prof === k ? 'on' : ''}">${esc(v)}<small>${c}</small></button>`).join('');
+}
 function renderAll() {
-  const profs = Object.entries(S.profs).sort((a, b) => a[1].localeCompare(b[1]));
-  $('#cProf').innerHTML = '<option value="">All professions</option>' + profs.map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
-  $('#cProf').value = S.profs[cfg.prof] ? cfg.prof : (cfg.prof = '');
+  if (!S.profs[cfg.prof]) cfg.prof = '';
+  renderProfTabs();
   $('#cCut').value = ahCut(); $('#xReset').value = resetDow();
   renderMovers(); renderMarket(); renderCraft(); if ($('#charts').classList.contains('on')) renderCharts();
 }
