@@ -33,6 +33,9 @@ main { padding: 16px 20px 40px; max-width: 1500px; margin: 0 auto; }
 .subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .subtabs button { border-radius: 999px; color: var(--text-2); } .subtabs button.on { color: var(--bg); background: var(--gold); border-color: var(--gold); font-weight: 600; }
 .subtabs small { opacity: .7; margin-left: 4px; }
+.kn { font-size: 12px; padding: 3px 9px; border-radius: 999px; color: var(--text-2); white-space: nowrap; } .kn.on { color: var(--bg); background: var(--gold); border-color: var(--gold); font-weight: 600; }
+tr.known > td:first-child { box-shadow: inset 3px 0 var(--gold); }
+textarea { font: 12px ui-monospace, monospace; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px; }
 .out { background: none; border: 0; padding: 0; font-weight: 600; text-align: left; } .out:hover { text-decoration: underline; }
 .ext { color: var(--text-2) !important; margin-left: 6px; font-size: 12px; }
 .sum td { border: 0; padding: 3px 10px; } .sum tr:first-child td { padding-top: 10px; }
@@ -117,12 +120,23 @@ footer a { color: var(--s1); }
       <label>Price basis <select id="cBasis"><option value="minp">Lowest buyout</option><option value="mkt">Market value</option></select></label>
       <label>AH cut % <input id="cCut" type="number" min="0" max="100" step="0.5"></label>
       <label>Min product listed <input id="cMinQty" type="number" min="0" value="1"></label>
-      <label><input id="cKnown" type="checkbox"> Only recipes I know</label>
+      <label>Show <select id="cKnownF"><option value="all">All recipes</option><option value="known">Recipes I know</option><option value="unknown">Recipes I don’t know</option></select></label>
+      <label>Learned from <select id="cSource"><option value="any">Anything</option><option value="trainer">Trainer</option><option value="item">Recipe item</option></select></label>
       <input id="cSearch" type="search" placeholder="Filter recipes…">
       <span id="cCount" class="muted"></span>
     </div>
+    <div class="card mine">
+      <div><b id="cKnownSum"></b> <span class="muted">Press “＋ I know this” on each recipe your character has. Suggested crafts then ranks them and shows which new recipes are worth buying.</span></div>
+      <div class="bar" style="margin:10px 0 0">
+        <button id="cMarkAll"></button><button id="cUnmarkAll">Unmark all shown</button>
+        <details><summary class="muted" style="cursor:pointer">Back up or move my recipes</summary>
+          <p class="muted" style="font-size:12px;margin:8px 0">Your list is saved in this browser only. To move it (for example between the Claude preview and the downloaded file), copy this text and paste it into the same box there, then press Load.</p>
+          <textarea id="cBackup" rows="3" style="width:min(640px,90vw)" spellcheck="false"></textarea><br><button id="cRestore">Load this list</button> <span id="cRestoreMsg" class="muted"></span>
+        </details>
+      </div>
+    </div>
     <div class="card tablewrap"><table id="cTable"></table></div>
-    <p class="muted" style="font-size:12px">Profit per craft = product price × quantity made × (1 − AH cut) − reagent cost. Tick ✓ on recipes you know. Sold / day and sale rate show demand: a big profit on something that rarely sells is not worth much. Enchants are left out because they make no tradable item. Click a recipe's name for its reagents and what each costs; reagents not on the auction house (vendor items) get a price box there. Profit trend uses daily market values.</p>
+    <p class="muted" style="font-size:12px">Profit per craft = product price × quantity made × (1 − AH cut) − reagent cost. Sold / day and sale rate show demand: a big profit on something that rarely sells is not worth much. Enchants are left out because they make no tradable item. Click a recipe's name for its reagents and what each costs; reagents not on the auction house (vendor items) get a price box there. Profit trend uses daily market values.</p>
   </section>
 
   <section id="charts" class="tab">
@@ -155,9 +169,9 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 /* ---------- settings (localStorage) ---------- */
 const cfg = Object.assign({
   region: 'us', set: 'B', faction: 'alliance', watch: [], known: [], vendor: {}, compare: [],
-  names: {}, share: 25, minRate: 20, allProf: false, reset: null, cut: null, basis: 'minp', prof: '', skill: '', range: '30', mode: 'auto',
-}, JSON.parse(localStorage.getItem('ah-terminal') || '{}'));
-const saveCfg = () => localStorage.setItem('ah-terminal', JSON.stringify(cfg));
+  names: {}, knownFilter: 'all', source: 'any', share: 25, minRate: 20, allProf: false, reset: null, cut: null, basis: 'minp', prof: '', skill: '', range: '30', mode: 'auto',
+}, (() => { try { return JSON.parse(localStorage.getItem('ah-terminal') || '{}'); } catch { return {}; } })());
+const saveCfg = () => { try { localStorage.setItem('ah-terminal', JSON.stringify(cfg)); } catch { } };
 const resetDow = () => cfg.reset ?? (cfg.region === 'eu' ? 3 : 2);
 const ahCut = () => cfg.cut ?? (cfg.faction === 'neutral' ? 15 : 5);
 
@@ -386,7 +400,7 @@ for (const id of ['mSearch', 'mWatch', 'mMinQty', 'mMinPrice']) $('#' + id).onin
 
 /* ---------- Crafting tab ---------- */
 const cSort = { k: 'profit', dir: -1, limit: 150 }; let cOpen = null;
-const C_COLS = [{ t: '✓', tip: 'Recipes I know' }, { t: 'Recipe', k: 'name' }, { t: 'Profession', k: 'prof' }, { t: 'Yellow at', k: 'skill', tip: 'Skill level where the recipe turns yellow' }, { t: 'Reagent cost', k: 'cost' }, { t: 'Sells for', k: 'sell', tip: 'Per craft, before the AH cut' }, { t: 'Profit / craft', k: 'profit' }, { t: 'Margin', k: 'margin' }, { t: 'Listed', k: 'qty', tip: 'Units of the product on the auction house (competition)' }, { t: 'Sold / day', k: 'spd', tip: 'Average units of the product sold per day in one auction house of this region (TSM estimate)' }, { t: 'Sale rate', k: 'rate', tip: 'Share of posted auctions that sell (TSM estimate)' }, { t: 'Profit, last 14 days' }];
+const C_COLS = [{ t: 'Known', tip: 'Recipes my character knows' }, { t: 'Recipe', k: 'name' }, { t: 'Profession', k: 'prof' }, { t: 'Yellow at', k: 'skill', tip: 'Skill level where the recipe turns yellow' }, { t: 'Reagent cost', k: 'cost' }, { t: 'Sells for', k: 'sell', tip: 'Per craft, before the AH cut' }, { t: 'Profit / craft', k: 'profit' }, { t: 'Margin', k: 'margin' }, { t: 'Listed', k: 'qty', tip: 'Units of the product on the auction house (competition)' }, { t: 'Sold / day', k: 'spd', tip: 'Average units of the product sold per day in one auction house of this region (TSM estimate)' }, { t: 'Sale rate', k: 'rate', tip: 'Share of posted auctions that sell (TSM estimate)' }, { t: 'Profit, last 14 days' }];
 const recipeKey = r => r.recipe ?? `${r.profession}:${r.product}`;
 const recipeSkill = r => r.yellow ?? null;
 function priceOf(id, basis) { const it = S.items.get(id); if (it) return it[basis] || it.minp || it.mkt; return cfg.vendor[id] ?? null; }
@@ -409,15 +423,23 @@ function profitHistory(r, n) {
   }
   return out;
 }
+let shownKeys = [];
+const keyOf = v => isNaN(v) ? v : +v;
+function setKnown(keys, on) { const set = new Set(cfg.known); for (const k of keys) on ? set.add(k) : set.delete(k); cfg.known = [...set]; saveCfg(); renderProfTabs(); renderCraft(); renderSuggest(); }
 function renderCraft() {
-  const prof = cfg.prof, onlyKnown = $('#cKnown').checked, minQ = +$('#cMinQty').value || 0, q = $('#cSearch').value.trim().toLowerCase(), known = new Set(cfg.known);
-  let rows = S.recipes.filter(r => (!prof || r.profession === prof) && (!q || r.name.toLowerCase().includes(q))).map(calc)
-    .filter(c => (!onlyKnown || known.has(c.key)) && (c.qty >= minQ || c.key === cOpen));
+  const prof = cfg.prof, kf = cfg.knownFilter, src = cfg.source, minQ = +$('#cMinQty').value || 0, q = $('#cSearch').value.trim().toLowerCase(), known = new Set(cfg.known);
+  let rows = S.recipes.filter(r => (!prof || r.profession === prof) && (!q || r.name.toLowerCase().includes(q)) && (src === 'any' || (src === 'item') === !!r.taught_by?.length)).map(calc)
+    .filter(c => (kf === 'all' || (kf === 'known') === known.has(c.key)) && (c.qty >= minQ || kf === 'known' || c.key === cOpen));
+  shownKeys = rows.map(c => c.key);
+  const inProf = S.recipes.filter(r => !prof || r.profession === prof), nk = inProf.filter(r => known.has(recipeKey(r))).length;
+  $('#cKnownSum').textContent = `You know ${nk} of ${inProf.length} ${prof ? S.profs[prof] : ''} recipes.`;
+  $('#cMarkAll').textContent = `Mark all ${rows.length} shown as known`;
+  if (document.activeElement !== $('#cBackup')) $('#cBackup').value = JSON.stringify(cfg.known);
   rows = sortRows(rows, cSort);
   const priced = rows.filter(r => r.profit != null).length;
   $('#cCount').textContent = `${rows.length} recipes, ${priced} with a full price`;
-  $('#cTable').innerHTML = headHtml(C_COLS, cSort) + '<tbody>' + (rows.slice(0, cSort.limit).map(c => `<tr class="row" data-key="${esc(c.key)}">
-    <td><input type="checkbox" data-known="${esc(c.key)}" ${known.has(c.key) ? 'checked' : ''} title="I know this recipe"></td>
+  $('#cTable').innerHTML = headHtml(C_COLS, cSort) + '<tbody>' + (rows.slice(0, cSort.limit).map(c => `<tr class="row ${known.has(c.key) ? 'known' : ''}" data-key="${esc(c.key)}">
+    <td><button class="kn ${known.has(c.key) ? 'on' : ''}" data-known="${esc(c.key)}" title="${known.has(c.key) ? 'Click to unmark' : 'Mark as a recipe my character knows'}">${known.has(c.key) ? '✓ Known' : '＋ I know this'}</button></td>
     <td class="name"><button class="out q${S.items.get(c.r.product)?.q ?? 1}" title="Show reagents and costs">${c.key === cOpen ? '▾' : '▸'} ${esc(c.name)}</button><a class="ext" href="${ITEM_URL(c.r.product)}" target="_blank" rel="noopener" title="Item page on Umbral Market">↗</a>${(c.r.qty || 1) > 1 ? ` <span class="muted">×${c.r.qty}</span>` : ''}</td><td>${esc(c.prof)}</td><td>${c.skill ?? '<span class="muted">–</span>'}</td>
     <td>${c.missing ? `<span class="muted" title="Open the row to enter a vendor price">${c.missing} reagent${c.missing > 1 ? 's' : ''} unpriced</span>` : gold(c.cost)}</td><td>${c.sell == null ? '<span class="muted">not listed</span>' : gold(c.sell)}</td>
     <td class="${c.profit > 0 ? 'up' : c.profit < 0 ? 'down' : ''}">${c.profit == null ? gold(null) : (c.profit > 0 ? '▲ ' : '▼ ') + gold(c.profit)}</td><td>${c.margin == null ? gold(null) : Math.round(c.margin) + '%'}</td><td>${c.qty.toLocaleString()}</td><td>${num(c.spd)}</td><td>${c.rate == null ? num(null) : Math.round(c.rate * 100) + '%'}</td><td>${spark(profitHistory(c.r, 14))}</td></tr>`
@@ -449,10 +471,13 @@ function craftDetail(c) {
 }
 $('#craft').addEventListener('click', ev => {
   const t = ev.target;
-  if (t.dataset.known) { const k = isNaN(t.dataset.known) ? t.dataset.known : +t.dataset.known; cfg.known = t.checked ? [...cfg.known, k] : cfg.known.filter(x => x !== k); saveCfg(); return; }
+  if (t.dataset.known) { const k = keyOf(t.dataset.known); return setKnown([k], !cfg.known.includes(k)); }
+  if (t.id === 'cMarkAll') return setKnown(shownKeys, true);
+  if (t.id === 'cUnmarkAll') return setKnown(shownKeys, false);
+  if (t.id === 'cRestore') { try { const a = JSON.parse($('#cBackup').value); if (!Array.isArray(a)) throw 0; cfg.known = a.filter(k => ['number', 'string'].includes(typeof k)); $('#cRestoreMsg').textContent = `Loaded ${cfg.known.length} recipes.`; setKnown([], true); } catch { $('#cRestoreMsg').textContent = 'That text is not a recipe list.'; } return; }
   if (t.dataset.chart) return openChart(+t.dataset.chart);
   if (t.dataset.chartall) { const r = S.recipes.find(r => String(recipeKey(r)) === t.dataset.chartall); cfg.compare = [r.product, ...r.reagents.map(x => x[0]).filter(id => S.hist.mkt.has(id))].slice(0, COLORS.length); saveCfg(); return showTab('charts'); }
-  if (t.closest('a, input, button:not(.out)')) return;
+  if (t.closest('a, input, textarea, details, button:not(.out)')) return;
   const row = t.closest('tr.row'); if (row) { const k = isNaN(row.dataset.key) ? row.dataset.key : +row.dataset.key; cOpen = cOpen === k ? null : k; renderCraft(); }
 });
 $('#craft').addEventListener('change', ev => { const id = ev.target.dataset.vendor; if (!id) return; if (ev.target.value === '') delete cfg.vendor[id]; else cfg.vendor[id] = Math.round(+ev.target.value * 100); saveCfg(); renderCraft(); });
@@ -460,7 +485,9 @@ const craftInputs = { cBasis: 'basis' };
 $('#cProfTabs').onclick = ev => { const b = ev.target.closest('button'); if (!b) return; cfg.prof = b.dataset.prof; saveCfg(); cSort.limit = 150; cOpen = null; renderProfTabs(); renderCraft(); };
 for (const [id, k] of Object.entries(craftInputs)) $('#' + id).oninput = ev => { cfg[k] = ev.target.value; saveCfg(); cSort.limit = 150; renderCraft(); };
 $('#cCut').oninput = ev => { cfg.cut = ev.target.value === '' ? null : +ev.target.value; saveCfg(); renderCraft(); };
-for (const id of ['cKnown', 'cMinQty', 'cSearch']) $('#' + id).oninput = () => renderCraft();
+for (const id of ['cMinQty', 'cSearch']) $('#' + id).oninput = () => renderCraft();
+$('#cKnownF').oninput = ev => { cfg.knownFilter = ev.target.value; saveCfg(); renderCraft(); };
+$('#cSource').oninput = ev => { cfg.source = ev.target.value; saveCfg(); renderCraft(); };
 
 /* ---------- Suggested crafts tab ---------- */
 function suggestRow(r) {
@@ -480,8 +507,8 @@ function renderSuggest() {
   const name = c => `${itemLink(c.r.product, c.name)}${(c.r.qty || 1) > 1 ? ` <span class="muted">×${c.r.qty}</span>` : ''}${c.cd ? ' <span class="muted" title="Transmutes have a cooldown, so this is counted as one craft a day">⏱ cooldown</span>' : ''}`;
   // 1. what to craft now, from the recipes I know
   const crafts = mine.map(suggestRow).filter(worthIt).sort((a, b) => b.daily - a.daily);
-  $('#sCraftSub').textContent = mine.length ? `From the ${mine.length} recipes you ticked, ranked by estimated profit per day at today’s prices.` : '';
-  $('#sCrafts').innerHTML = !mine.length ? '<div class="empty">Tick the recipes you know on the Crafting profit tab (the ✓ column) and your best crafts will show here.</div>'
+  $('#sCraftSub').textContent = mine.length ? `From the ${mine.length} recipes you marked as known, ranked by estimated profit per day at today’s prices.` : '';
+  $('#sCrafts').innerHTML = !mine.length ? '<div class="empty">You have not marked any recipes yet.<br><br><button class="primary" id="sGoMark">Mark the recipes I know</button></div>'
     : !crafts.length ? '<div class="empty">None of your recipes is profitable and selling right now. Try lowering the minimum sale rate.</div>'
     : '<table><thead><tr><th>Make</th><th>Recipe</th><th>Profession</th><th>Reagent cost</th><th>Profit / craft</th><th>Margin</th><th>Sold / day</th><th>Sale rate</th><th title="Today’s profit against its own 14-day average">Vs. 14-day average</th><th>Est. profit / day</th></tr></thead><tbody>'
       + crafts.slice(0, 15).map(c => `<tr ${rowAttrs(c)}><td>up to ${c.make}</td><td class="name">${name(c)}</td><td>${esc(c.prof)}</td><td>${gold(c.cost)}</td><td class="up">▲ ${gold(c.profit)}</td><td>${Math.round(c.margin)}%</td><td>${num(c.spd)}</td><td>${Math.round(c.rate * 100)}%</td><td>${pct(c.vsAvg)}</td><td><b>${gold(c.daily)}</b></td></tr>`).join('') + '</tbody></table>';
@@ -495,12 +522,14 @@ function renderSuggest() {
     c.src = src; c.crafts = Math.ceil(src.minp / c.profit); c.days = src.minp / c.daily; buys.push(c);
   }
   buys.sort((a, b) => b.daily - a.daily);
-  $('#sBuySub').textContent = `Recipes you have not ticked that are for sale on this auction house and would earn back their price${all ? '' : ', for the professions of your known recipes'}. Biggest earners first.`;
+  $('#sBuySub').textContent = `Recipes you have not marked as known that are for sale on this auction house and would earn back their price${all ? '' : ', for the professions of your known recipes'}. Biggest earners first.`;
   $('#sBuys').innerHTML = !buys.length ? '<div class="empty">No recipe on the auction house would pay for itself at today’s prices.</div>'
-    : '<table><thead><tr><th>Buy</th><th>Makes</th><th>Profession</th><th title="Skill level where the recipe turns yellow">Yellow at</th><th>Recipe price</th><th>Profit / craft</th><th>Sold / day</th><th>Sale rate</th><th>Crafts to pay back</th><th>Est. days to pay back</th><th>Est. profit / day</th></tr></thead><tbody>'
-      + buys.slice(0, 20).map(c => `<tr ${rowAttrs(c)}><td class="name">${itemLink(c.src.id, c.src.name, c.src.q)}</td><td class="name">${name(c)}</td><td>${esc(c.prof)}</td><td>${c.skill ?? '–'}</td><td>${gold(c.src.minp)}</td><td class="up">▲ ${gold(c.profit)}</td><td>${num(c.spd)}</td><td>${Math.round(c.rate * 100)}%</td><td>${c.crafts.toLocaleString()}</td><td><b>${c.days < 1 ? 'under 1' : c.days > 365 ? 'over a year' : c.days < 10 ? c.days.toFixed(1) : Math.ceil(c.days)}</b></td><td>${gold(c.daily)}</td></tr>`).join('') + '</tbody></table>';
+    : '<table><thead><tr><th></th><th>Buy</th><th>Makes</th><th>Profession</th><th title="Skill level where the recipe turns yellow">Yellow at</th><th>Recipe price</th><th>Profit / craft</th><th>Sold / day</th><th>Sale rate</th><th>Crafts to pay back</th><th>Est. days to pay back</th><th>Est. profit / day</th></tr></thead><tbody>'
+      + buys.slice(0, 20).map(c => `<tr ${rowAttrs(c)}><td><button class="kn" data-got="${esc(c.key)}" title="Mark as known once you have learned it">＋ I know this</button></td><td class="name">${itemLink(c.src.id, c.src.name, c.src.q)}</td><td class="name">${name(c)}</td><td>${esc(c.prof)}</td><td>${c.skill ?? '–'}</td><td>${gold(c.src.minp)}</td><td class="up">▲ ${gold(c.profit)}</td><td>${num(c.spd)}</td><td>${Math.round(c.rate * 100)}%</td><td>${c.crafts.toLocaleString()}</td><td><b>${c.days < 1 ? 'under 1' : c.days > 365 ? 'over a year' : c.days < 10 ? c.days.toFixed(1) : Math.ceil(c.days)}</b></td><td>${gold(c.daily)}</td></tr>`).join('') + '</tbody></table>';
 }
 $('#suggest').addEventListener('click', ev => {
+  if (ev.target.id === 'sGoMark') { cfg.knownFilter = 'all'; $('#cKnownF').value = 'all'; saveCfg(); return showTab('craft'); }
+  if (ev.target.dataset.got) return setKnown([keyOf(ev.target.dataset.got)], true);
   const row = ev.target.closest('tr.row'); if (!row || ev.target.closest('a')) return;
   cfg.prof = row.dataset.prof; cOpen = isNaN(row.dataset.key) ? row.dataset.key : +row.dataset.key; cSort.limit = 5000; saveCfg(); renderProfTabs(); showTab('craft'); document.querySelector('#cTable .detail')?.previousElementSibling.scrollIntoView({ block: 'center' });
 });
@@ -595,9 +624,10 @@ function showTab(name) {
 }
 document.querySelector('nav').onclick = ev => { if (ev.target.dataset.tab) showTab(ev.target.dataset.tab); };
 function renderProfTabs() {
-  const n = {}; for (const r of S.recipes) n[r.profession] = (n[r.profession] || 0) + 1;
+  const n = {}, kn = {}, known = new Set(cfg.known); for (const r of S.recipes) { n[r.profession] = (n[r.profession] || 0) + 1; if (known.has(recipeKey(r))) kn[r.profession] = (kn[r.profession] || 0) + 1; }
+  const badge = (k, c) => { const m = k ? kn[k] || 0 : Object.values(kn).reduce((a, b) => a + b, 0); return m ? `${m}/${c}` : c; };
   const profs = Object.entries(S.profs).filter(([k]) => n[k]).sort((a, b) => a[1].localeCompare(b[1]));
-  $('#cProfTabs').innerHTML = [['', 'All', S.recipes.length], ...profs.map(([k, v]) => [k, v, n[k]])].map(([k, v, c]) => `<button role="tab" data-prof="${esc(k)}" class="${cfg.prof === k ? 'on' : ''}">${esc(v)}<small>${c}</small></button>`).join('');
+  $('#cProfTabs').innerHTML = [['', 'All', S.recipes.length], ...profs.map(([k, v]) => [k, v, n[k]])].map(([k, v, c]) => `<button role="tab" data-prof="${esc(k)}" class="${cfg.prof === k ? 'on' : ''}" title="Known / total recipes">${esc(v)}<small>${badge(k, c)}</small></button>`).join('');
 }
 function renderAll() {
   if (!S.profs[cfg.prof]) cfg.prof = '';
@@ -607,7 +637,7 @@ function renderAll() {
 }
 $('#set').innerHTML = Object.entries(SETS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
 for (const k of ['region', 'set', 'faction']) { $('#' + k).value = cfg[k]; $('#' + k).onchange = ev => { cfg[k] = ev.target.value; if (k !== 'set') { cfg.cut = null; cfg.reset = null; } saveCfg(); load(false); }; }
-$('#cBasis').value = cfg.basis; $('#sShare').value = cfg.share; $('#sRate').value = cfg.minRate; $('#sAllProf').checked = cfg.allProf; $('#xRange').value = cfg.range; $('#xMode').value = cfg.mode;
+$('#cBasis').value = cfg.basis; $('#cKnownF').value = cfg.knownFilter; $('#cSource').value = cfg.source; $('#sShare').value = cfg.share; $('#sRate').value = cfg.minRate; $('#sAllProf').checked = cfg.allProf; $('#xRange').value = cfg.range; $('#xMode').value = cfg.mode;
 $('#refresh').onclick = () => load(true);
 let lastW = innerWidth;
 addEventListener('resize', () => { if (innerWidth !== lastW && $('#charts').classList.contains('on')) renderCharts(); lastW = innerWidth; });
