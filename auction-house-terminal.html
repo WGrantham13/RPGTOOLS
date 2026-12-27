@@ -80,6 +80,7 @@ footer a { color: var(--s1); }
 </header>
 <nav>
   <button data-tab="market" class="on">Market</button>
+  <button data-tab="suggest">Suggested crafts</button>
   <button data-tab="craft">Crafting profit</button>
   <button data-tab="charts">Charts &amp; compare</button>
 </nav>
@@ -97,6 +98,17 @@ footer a { color: var(--s1); }
       <span id="mCount" class="muted"></span>
     </div>
     <div class="card tablewrap"><table id="mTable"></table></div>
+  </section>
+
+  <section id="suggest" class="tab">
+    <div class="bar">
+      <label title="How much of an item's daily sales you expect to win. Sets how many to make and how fast a recipe pays for itself.">My share of daily sales % <input id="sShare" type="number" min="1" max="100"></label>
+      <label>Min sale rate % <input id="sRate" type="number" min="0" max="100"></label>
+      <label><input id="sAllProf" type="checkbox"> Recipe purchases for every profession</label>
+    </div>
+    <div class="card"><h2>Craft these now</h2><div class="sub" id="sCraftSub"></div><div class="tablewrap" id="sCrafts"></div></div>
+    <div class="card"><h2>Recipes worth buying</h2><div class="sub" id="sBuySub"></div><div class="tablewrap" id="sBuys"></div></div>
+    <p class="muted" style="font-size:12px">Estimated profit per day = profit per craft × the product’s units sold per day × your share. Sold per day and sale rate are region-wide estimates from TradeSkillMaster, so treat the daily figures as a guide, not a promise. Transmutes are counted as one craft a day because of their cooldown; your skill level is not checked. Click a row to see its reagents.</p>
   </section>
 
   <section id="craft" class="tab">
@@ -143,7 +155,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 /* ---------- settings (localStorage) ---------- */
 const cfg = Object.assign({
   region: 'us', set: 'B', faction: 'alliance', watch: [], known: [], vendor: {}, compare: [],
-  names: {}, reset: null, cut: null, basis: 'minp', prof: '', skill: '', range: '30', mode: 'auto',
+  names: {}, share: 25, minRate: 20, allProf: false, reset: null, cut: null, basis: 'minp', prof: '', skill: '', range: '30', mode: 'auto',
 }, JSON.parse(localStorage.getItem('ah-terminal') || '{}'));
 const saveCfg = () => localStorage.setItem('ah-terminal', JSON.stringify(cfg));
 const resetDow = () => cfg.reset ?? (cfg.region === 'eu' ? 3 : 2);
@@ -450,6 +462,52 @@ for (const [id, k] of Object.entries(craftInputs)) $('#' + id).oninput = ev => {
 $('#cCut').oninput = ev => { cfg.cut = ev.target.value === '' ? null : +ev.target.value; saveCfg(); renderCraft(); };
 for (const id of ['cKnown', 'cMinQty', 'cSearch']) $('#' + id).oninput = () => renderCraft();
 
+/* ---------- Suggested crafts tab ---------- */
+function suggestRow(r) {
+  const c = calc(r), share = cfg.share / 100;
+  c.perDay = c.spd == null ? null : c.spd * share / (r.qty || 1);          // crafts per day you can expect to sell
+  c.cd = /^Transmute\b/.test(r.name); if (c.cd && c.perDay != null) c.perDay = Math.min(c.perDay, 1);   // transmutes share a cooldown: assume one a day
+  c.daily = c.profit != null && c.perDay != null ? c.profit * c.perDay : null;
+  c.make = c.perDay == null ? null : Math.max(1, Math.round(c.perDay));
+  const h = profitHistory(r, 14).filter(v => v != null);
+  c.vsAvg = h.length >= 5 && h.reduce((a, b) => a + b, 0) > 0 ? (h[h.length - 1] / (h.reduce((a, b) => a + b, 0) / h.length) - 1) * 100 : null;
+  return c;
+}
+const worthIt = c => c.profit > 0 && c.spd >= 1 && (c.rate ?? 0) * 100 >= cfg.minRate;
+function renderSuggest() {
+  const known = new Set(cfg.known), mine = S.recipes.filter(r => known.has(recipeKey(r)));
+  const rowAttrs = c => `class="row" data-key="${esc(c.key)}" data-prof="${esc(c.r.profession)}"`;
+  const name = c => `${itemLink(c.r.product, c.name)}${(c.r.qty || 1) > 1 ? ` <span class="muted">×${c.r.qty}</span>` : ''}${c.cd ? ' <span class="muted" title="Transmutes have a cooldown, so this is counted as one craft a day">⏱ cooldown</span>' : ''}`;
+  // 1. what to craft now, from the recipes I know
+  const crafts = mine.map(suggestRow).filter(worthIt).sort((a, b) => b.daily - a.daily);
+  $('#sCraftSub').textContent = mine.length ? `From the ${mine.length} recipes you ticked, ranked by estimated profit per day at today’s prices.` : '';
+  $('#sCrafts').innerHTML = !mine.length ? '<div class="empty">Tick the recipes you know on the Crafting profit tab (the ✓ column) and your best crafts will show here.</div>'
+    : !crafts.length ? '<div class="empty">None of your recipes is profitable and selling right now. Try lowering the minimum sale rate.</div>'
+    : '<table><thead><tr><th>Make</th><th>Recipe</th><th>Profession</th><th>Reagent cost</th><th>Profit / craft</th><th>Margin</th><th>Sold / day</th><th>Sale rate</th><th title="Today’s profit against its own 14-day average">Vs. 14-day average</th><th>Est. profit / day</th></tr></thead><tbody>'
+      + crafts.slice(0, 15).map(c => `<tr ${rowAttrs(c)}><td>up to ${c.make}</td><td class="name">${name(c)}</td><td>${esc(c.prof)}</td><td>${gold(c.cost)}</td><td class="up">▲ ${gold(c.profit)}</td><td>${Math.round(c.margin)}%</td><td>${num(c.spd)}</td><td>${Math.round(c.rate * 100)}%</td><td>${pct(c.vsAvg)}</td><td><b>${gold(c.daily)}</b></td></tr>`).join('') + '</tbody></table>';
+  // 2. recipes on the auction house that would pay for themselves
+  const profs = new Set(mine.map(r => r.profession)), all = cfg.allProf || !profs.size;
+  const buys = [];
+  for (const r of S.recipes) {
+    if (known.has(recipeKey(r)) || !r.taught_by?.length || !(all || profs.has(r.profession))) continue;
+    const src = r.taught_by.map(id => S.items.get(id)).filter(Boolean).sort((a, b) => a.minp - b.minp)[0]; if (!src) continue;
+    const c = suggestRow(r); if (!worthIt(c) || !c.daily) continue;
+    c.src = src; c.crafts = Math.ceil(src.minp / c.profit); c.days = src.minp / c.daily; buys.push(c);
+  }
+  buys.sort((a, b) => b.daily - a.daily);
+  $('#sBuySub').textContent = `Recipes you have not ticked that are for sale on this auction house and would earn back their price${all ? '' : ', for the professions of your known recipes'}. Biggest earners first.`;
+  $('#sBuys').innerHTML = !buys.length ? '<div class="empty">No recipe on the auction house would pay for itself at today’s prices.</div>'
+    : '<table><thead><tr><th>Buy</th><th>Makes</th><th>Profession</th><th title="Skill level where the recipe turns yellow">Yellow at</th><th>Recipe price</th><th>Profit / craft</th><th>Sold / day</th><th>Sale rate</th><th>Crafts to pay back</th><th>Est. days to pay back</th><th>Est. profit / day</th></tr></thead><tbody>'
+      + buys.slice(0, 20).map(c => `<tr ${rowAttrs(c)}><td class="name">${itemLink(c.src.id, c.src.name, c.src.q)}</td><td class="name">${name(c)}</td><td>${esc(c.prof)}</td><td>${c.skill ?? '–'}</td><td>${gold(c.src.minp)}</td><td class="up">▲ ${gold(c.profit)}</td><td>${num(c.spd)}</td><td>${Math.round(c.rate * 100)}%</td><td>${c.crafts.toLocaleString()}</td><td><b>${c.days < 1 ? 'under 1' : c.days > 365 ? 'over a year' : c.days < 10 ? c.days.toFixed(1) : Math.ceil(c.days)}</b></td><td>${gold(c.daily)}</td></tr>`).join('') + '</tbody></table>';
+}
+$('#suggest').addEventListener('click', ev => {
+  const row = ev.target.closest('tr.row'); if (!row || ev.target.closest('a')) return;
+  cfg.prof = row.dataset.prof; cOpen = isNaN(row.dataset.key) ? row.dataset.key : +row.dataset.key; cSort.limit = 5000; saveCfg(); renderProfTabs(); showTab('craft'); document.querySelector('#cTable .detail')?.previousElementSibling.scrollIntoView({ block: 'center' });
+});
+$('#sShare').oninput = ev => { cfg.share = Math.min(100, Math.max(1, +ev.target.value || 25)); saveCfg(); renderSuggest(); };
+$('#sRate').oninput = ev => { cfg.minRate = +ev.target.value || 0; saveCfg(); renderSuggest(); };
+$('#sAllProf').oninput = ev => { cfg.allProf = ev.target.checked; saveCfg(); renderSuggest(); };
+
 /* ---------- Charts tab ---------- */
 function openChart(id) { if (!cfg.compare.includes(id)) cfg.compare = [...cfg.compare, id].slice(-COLORS.length); saveCfg(); showTab('charts'); }
 const colorOf = id => COLORS[cfg.compare.indexOf(id)];
@@ -533,7 +591,7 @@ $('#xReset').oninput = ev => { cfg.reset = +ev.target.value; saveCfg(); renderCh
 function showTab(name) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === name));
-  if (name === 'charts') renderCharts(); if (name === 'craft') renderCraft();
+  if (name === 'charts') renderCharts(); if (name === 'craft') renderCraft(); if (name === 'suggest') renderSuggest();
 }
 document.querySelector('nav').onclick = ev => { if (ev.target.dataset.tab) showTab(ev.target.dataset.tab); };
 function renderProfTabs() {
@@ -545,11 +603,11 @@ function renderAll() {
   if (!S.profs[cfg.prof]) cfg.prof = '';
   renderProfTabs();
   $('#cCut').value = ahCut(); $('#xReset').value = resetDow();
-  renderMovers(); renderMarket(); renderCraft(); if ($('#charts').classList.contains('on')) renderCharts();
+  renderMovers(); renderMarket(); renderCraft(); renderSuggest(); if ($('#charts').classList.contains('on')) renderCharts();
 }
 $('#set').innerHTML = Object.entries(SETS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
 for (const k of ['region', 'set', 'faction']) { $('#' + k).value = cfg[k]; $('#' + k).onchange = ev => { cfg[k] = ev.target.value; if (k !== 'set') { cfg.cut = null; cfg.reset = null; } saveCfg(); load(false); }; }
-$('#cBasis').value = cfg.basis; $('#xRange').value = cfg.range; $('#xMode').value = cfg.mode;
+$('#cBasis').value = cfg.basis; $('#sShare').value = cfg.share; $('#sRate').value = cfg.minRate; $('#sAllProf').checked = cfg.allProf; $('#xRange').value = cfg.range; $('#xMode').value = cfg.mode;
 $('#refresh').onclick = () => load(true);
 let lastW = innerWidth;
 addEventListener('resize', () => { if (innerWidth !== lastW && $('#charts').classList.contains('on')) renderCharts(); lastW = innerWidth; });
