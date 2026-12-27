@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>WoW: Forever Auction House Terminal</title>
+<meta name="claude:search" content="A stock-market style viewer for the WoW: Forever auction house. Browse item prices, supply and sales, rank profession recipes by crafting profit with reagent costs, and chart price history against weekly raid resets. Dark dashboard with sortable tables, sparklines and line charts. Also an auction house tracker or crafting profit calculator.">
 <style>
 :root {
   color-scheme: dark;
@@ -195,7 +196,18 @@ function ingest(raw) {
   S.fetchedAt = raw.fetchedAt; S.hourly = new Map();
 }
 
+/* Where the page cannot reach the price API (hosted inside Claude), use the snapshot files published beside it. */
+async function fetchSnapshot(liveError) {
+  const get = async f => { const r = await fetch('snapshot/' + f); if (!r.ok) throw liveError; return r.json(); };
+  let items; try { items = await get('items.json'); } catch { throw liveError; }
+  if (items.region !== cfg.region || items.set !== cfg.set || items.faction !== cfg.faction) throw new Error(`this preview only holds ${items.region.toUpperCase()} ${items.label} ${items.faction}; other auction houses need the downloaded file`);
+  const [history, recipes] = await Promise.all([get('history.json'), get('recipes.json')]);
+  return { items, history, recipes, fetchedAt: Date.now(), snapshot: true };
+}
 async function fetchAll() {
+  try { return await fetchLive(); } catch (e) { if (location.protocol === 'file:') throw e; return fetchSnapshot(e); }
+}
+async function fetchLive() {
   const q = `region=${cfg.region}&set=${cfg.set}&faction=${cfg.faction}`;
   const items = await getJSON(`/items?${q}`);
   const [history, recipes] = await Promise.all([
@@ -212,7 +224,8 @@ async function load(force) {
     if (!raw) { setStatus('Fetching the latest prices…'); raw = await fetchAll(); await dbPut(houseKey(), raw); }
     ingest(raw); renderAll();
     const scan = S.scanAt ? `Blizzard snapshot from ${fmtTime(S.scanAt)} · ` : '';
-    setStatus(`${scan}fetched ${fmtTime(S.fetchedAt)} · ${S.items.size.toLocaleString()} items · ${S.hist.days.length} days of history. Press “Refresh prices” for the newest data (it changes about once an hour).`);
+    if (raw.snapshot) setStatus(`Preview inside Claude · saved ${scan.replace(' · ', '')} · ${S.items.size.toLocaleString()} items · ${S.hist.days.length} days of history. This page cannot fetch live prices here: ask Claude to refresh the snapshot, or open the downloaded file in your browser for live updates.`);
+    else setStatus(`${scan}fetched ${fmtTime(S.fetchedAt)} · ${S.items.size.toLocaleString()} items · ${S.hist.days.length} days of history. Press “Refresh prices” for the newest data (it changes about once an hour).`);
   } catch (e) {
     console.error(e);
     setStatus(`Could not load prices: ${e.message}. ${S.items.size ? 'Showing the last data that loaded.' : ''}`, true);
