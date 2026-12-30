@@ -85,6 +85,7 @@ footer a { color: var(--s1); }
   <button data-tab="market" class="on">Market</button>
   <button data-tab="suggest">Suggested crafts</button>
   <button data-tab="craft">Crafting profit</button>
+  <button data-tab="raw">Sell raw or craft</button>
   <button data-tab="flip">Buyout &amp; relist</button>
   <button data-tab="charts">Charts &amp; compare</button>
 </nav>
@@ -140,6 +141,17 @@ footer a { color: var(--s1); }
     <p class="muted" style="font-size:12px">Profit per craft = product price × quantity made × (1 − AH cut) − reagent cost. Sold / day and sale rate show demand: a big profit on something that rarely sells is not worth much. Enchants are left out because they make no tradable item. Click a recipe's name for its reagents and what each costs; reagents not on the auction house (vendor items) get a price box there. Profit trend uses daily market values.</p>
   </section>
 
+  <section id="raw" class="tab">
+    <div class="bar">
+      <label><b style="color:var(--text)">Material</b> <select id="rType"><option value="9">Herbs</option><option value="7">Ore, bars &amp; stone</option><option value="6">Leather &amp; hides</option><option value="5">Cloth</option><option value="8">Meat &amp; fish</option><option value="10">Elemental</option><option value="12">Enchanting</option><option value="all">Everything used in a recipe</option></select></label>
+      <label>Using <select id="rScope"><option value="known">Recipes I know</option><option value="all">Any recipe</option></select></label>
+      <label title="Ignore products that rarely sell">Min sale rate % <input id="rRate" type="number" min="0" max="100"></label>
+      <span id="rCount" class="muted"></span>
+    </div>
+    <div class="card"><h2>Sell it raw, or turn it into something first?</h2><div class="sub" id="rSub"></div><div class="tablewrap"><table id="rTable"></table></div></div>
+    <p class="muted" style="font-size:12px">For each material: “Raw” is what one unit brings on the auction house after the cut. “Crafted” is what one unit is worth if you use it in the best recipe: the product’s sale price after the cut, minus the other reagents bought at today’s prices, divided by how many units the recipe uses. If crafted beats raw, craft; otherwise sell it as it is. Prices use the basis chosen on the Crafting profit tab. Click a row to see every recipe that uses the material. Products that rarely sell are left out, but check “Sold / day” before making a lot of anything.</p>
+  </section>
+
   <section id="flip" class="tab">
     <div class="bar">
       <label><b style="color:var(--text)">Gold to spend</b> <input id="fBudget" type="number" min="1" step="10"></label>
@@ -184,7 +196,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 /* ---------- settings (localStorage) ---------- */
 const cfg = Object.assign({
   region: 'us', set: 'B', faction: 'alliance', watch: [], known: [], vendor: {}, compare: [],
-  names: {}, budget: 100, flipDays: 3, flipRoi: 15, flipMin: 1, flipSafe: true, knownFilter: 'all', source: 'any', share: 25, minRate: 20, allProf: false, reset: null, cut: null, basis: 'minp', prof: '', skill: '', range: '30', mode: 'auto',
+  names: {}, rawType: '9', rawScope: 'known', budget: 100, flipDays: 3, flipRoi: 15, flipMin: 1, flipSafe: true, knownFilter: 'all', source: 'any', share: 25, minRate: 20, allProf: false, reset: null, cut: null, basis: 'minp', prof: '', skill: '', range: '30', mode: 'auto',
 }, (() => { try { return JSON.parse(localStorage.getItem('ah-terminal') || '{}'); } catch { return {}; } })());
 const saveCfg = () => { try { localStorage.setItem('ah-terminal', JSON.stringify(cfg)); } catch { } };
 const resetDow = () => cfg.reset ?? (cfg.region === 'eu' ? 3 : 2);
@@ -217,7 +229,7 @@ function ingest(raw) {
   const c = Object.fromEntries(items.fields.map((n, i) => [n, i]));
   for (const r of items.rows) {
     if (c.bkey !== undefined && r[c.bkey] !== '') continue; // skip "of the Bear" style variants
-    const it = { id: r[c.id], name: r[c.name] ?? `Item ${r[c.id]}`, q: r[c.q] ?? 1, minp: r[c.minp], mkt: r[c.mkt] ?? r[c.minp], med: r[c.med] ?? null, n: r[c.n] ?? null, qty: r[c.qty] ?? 0, c1: r[c.chg24] ?? null, spd: r[c.sold_per_day] ?? null, rate: r[c.sale_rate] ?? null };
+    const it = { id: r[c.id], name: r[c.name] ?? `Item ${r[c.id]}`, q: r[c.q] ?? 1, minp: r[c.minp], mkt: r[c.mkt] ?? r[c.minp], med: r[c.med] ?? null, n: r[c.n] ?? null, cls: r[c.cls] ?? null, sub: r[c.sub] ?? null, qty: r[c.qty] ?? 0, c1: r[c.chg24] ?? null, spd: r[c.sold_per_day] ?? null, rate: r[c.sale_rate] ?? null };
     S.items.set(it.id, it); S.names.set(it.id, it.name);
   }
   S.house = items.house ?? history?.house ?? null;
@@ -552,6 +564,57 @@ $('#sShare').oninput = ev => { cfg.share = Math.min(100, Math.max(1, +ev.target.
 $('#sRate').oninput = ev => { cfg.minRate = +ev.target.value || 0; saveCfg(); renderSuggest(); };
 $('#sAllProf').oninput = ev => { cfg.allProf = ev.target.checked; saveCfg(); renderSuggest(); };
 
+/* ---------- Sell raw or craft tab ---------- */
+const rSort = { k: 'gain', dir: -1, limit: 150 }; let rOpen = null;
+const R_COLS = [{ t: '' }, { t: 'Material', k: 'name' }, { t: 'Raw, after cut', k: 'raw', tip: 'What one unit brings if you auction it as it is' }, { t: 'Raw sold / day', k: 'spd' }, { t: 'Best use', k: 'bestName' }, { t: 'You also buy', k: 'others', tip: 'Cost of the recipe’s other reagents for one craft, at today’s prices' }, { t: 'Crafted, per unit', k: 'crafted', tip: 'What one unit is worth inside the best recipe' }, { t: 'Gain per unit', k: 'gain' }, { t: 'Gain', k: 'gainPct' }, { t: 'Product sold / day', k: 'pspd' }, { t: 'Verdict' }];
+/* every way to use one unit of a material, best first */
+function usesOf(id, known, all) {
+  const cut = ahCut() / 100, out = [];
+  for (const r of S.recipes) {
+    const re = r.reagents.find(x => x[0] === id); if (!re || !(all || known.has(recipeKey(r)))) continue;
+    const c = calc(r); if (c.sell == null || c.missing) continue;
+    const mine = priceOf(id, cfg.basis) * re[1];
+    out.push({ c, n: re[1], others: c.cost - mine, crafted: (c.sell * (1 - cut) - (c.cost - mine)) / re[1], sells: c.spd >= 1 && (c.rate ?? 0) * 100 >= cfg.minRate, known: known.has(c.key) });
+  }
+  return out.sort((a, b) => b.crafted - a.crafted);
+}
+function renderRaw() {
+  const known = new Set(cfg.known), all = cfg.rawScope === 'all' || !known.size, type = cfg.rawType, cut = ahCut() / 100;
+  const used = new Set(S.recipes.flatMap(r => r.reagents.map(x => x[0]))), rows = [];
+  for (const it of S.items.values()) {
+    if (!used.has(it.id) || (type !== 'all' && !(it.cls === 7 && String(it.sub) === type))) continue;
+    const uses = usesOf(it.id, known, all), best = uses.find(u => u.sells), raw = priceOf(it.id, cfg.basis) * (1 - cut);
+    rows.push({ ...it, raw, uses, best, bestName: best?.c.name ?? null, crafted: best?.crafted ?? null, others: best?.others ?? null, gain: best ? best.crafted - raw : null, gainPct: best && raw > 0 ? (best.crafted / raw - 1) * 100 : null, pspd: best?.c.spd ?? null });
+  }
+  sortRows(rows, rSort);
+  const craft = rows.filter(r => r.gain > 0).length;
+  $('#rCount').textContent = `${rows.length} materials`;
+  $('#rSub').textContent = !S.items.size ? '' : ![...S.items.values()].some(i => i.cls != null) ? 'This saved data has no material types. Press “Refresh prices”.'
+    : `${craft} worth crafting, ${rows.length - craft} better sold raw, at today’s prices.` + (cfg.rawScope === 'known' && !known.size ? ' You have not marked any recipes as known yet, so every recipe is considered.' : all ? '' : ' Only recipes you marked as known are considered.');
+  const verdict = r => !r.best ? `<span class="muted">Sell raw · ${r.uses.length ? 'products rarely sell' : all ? 'no priced recipe' : 'no known recipe'}</span>` : r.gain > 0 ? '<span class="up"><b>✓ Craft</b></span>' : '<b>Sell raw</b>';
+  $('#rTable').innerHTML = headHtml(R_COLS, rSort) + '<tbody>' + (rows.slice(0, rSort.limit).map(r => `<tr class="row" data-id="${r.id}">
+    <td class="muted">${r.id === rOpen ? '▾' : '▸'}</td><td class="name">${itemLink(r.id, r.name, r.q)}</td><td>${gold(r.raw)}</td><td>${num(r.spd)}</td>
+    <td class="name">${r.best ? itemLink(r.best.c.r.product, r.best.c.name) + ` <span class="muted">${esc(r.best.c.prof)}</span>` : '<span class="muted">–</span>'}</td><td>${gold(r.others)}</td><td>${gold(r.crafted)}</td>
+    <td class="${r.gain > 0 ? 'up' : r.gain < 0 ? 'down' : ''}">${r.gain == null ? gold(null) : (r.gain > 0 ? '▲ ' : '▼ ') + gold(r.gain)}</td><td>${pct(r.gainPct)}</td><td>${num(r.pspd)}</td><td>${verdict(r)}</td></tr>`
+    + (r.id === rOpen ? `<tr class="detail"><td colspan="11">${r.uses.length ? `<table><thead><tr><th>Recipe</th><th>Profession</th><th style="text-align:right">Uses</th><th>Other reagents</th><th>Product sells for</th><th>Crafted, per unit</th><th>Against raw</th><th>Product sold / day</th><th>Sale rate</th><th></th></tr></thead><tbody>`
+      + r.uses.map(u => `<tr><td class="name">${itemLink(u.c.r.product, u.c.name)}${u.known ? ' <span class="kn on">✓ Known</span>' : ''}</td><td>${esc(u.c.prof)}</td><td style="text-align:right">${u.n}</td><td>${gold(u.others)}</td><td>${gold(u.c.sell)}</td><td>${gold(u.crafted)}</td><td class="${u.crafted > r.raw ? 'up' : 'down'}">${u.crafted > r.raw ? '▲ ' : '▼ '}${gold(u.crafted - r.raw)}</td><td>${num(u.c.spd)}</td><td>${u.c.rate == null ? num(null) : Math.round(u.c.rate * 100) + '%'}</td><td>${u.sells ? '' : '<span class="muted">rarely sells</span>'} <button data-recipe="${esc(u.c.key)}" data-prof="${esc(u.c.r.profession)}">Reagents</button></td></tr>`).join('') + '</tbody></table>'
+      : `<span class="muted">No ${all ? '' : 'known '}recipe with a full price uses this.</span>`} <div style="margin-top:10px"><button data-chart="${r.id}">Chart ${esc(r.name)}</button></div></td></tr>` : '')).join('')
+    || `<tr><td colspan="11" class="empty">${S.items.size ? 'No materials of this type are listed.' : 'No data yet.'}</td></tr>`)
+    + (rows.length > rSort.limit ? `<tr><td colspan="11" style="text-align:center"><button id="rMore">Show more</button></td></tr>` : '') + '</tbody>';
+  bindSort($('#rTable'), rSort, renderRaw);
+  if ($('#rMore')) $('#rMore').onclick = () => { rSort.limit += 300; renderRaw(); };
+}
+$('#rTable').addEventListener('click', ev => {
+  const t = ev.target;
+  if (t.dataset.chart) return openChart(+t.dataset.chart);
+  if (t.dataset.recipe) { cfg.prof = t.dataset.prof; cOpen = keyOf(t.dataset.recipe); cSort.limit = 5000; saveCfg(); renderProfTabs(); showTab('craft'); document.querySelector('#cTable .detail')?.previousElementSibling.scrollIntoView({ block: 'center' }); return; }
+  if (t.closest('a, th, .detail')) return;
+  const row = t.closest('tr.row'); if (row) { const id = +row.dataset.id; rOpen = rOpen === id ? null : id; renderRaw(); }
+});
+$('#rType').oninput = ev => { cfg.rawType = ev.target.value; rOpen = null; saveCfg(); renderRaw(); };
+$('#rScope').oninput = ev => { cfg.rawScope = ev.target.value; saveCfg(); renderRaw(); };
+$('#rRate').oninput = ev => { cfg.minRate = +ev.target.value || 0; saveCfg(); renderRaw(); };
+
 /* ---------- Buyout & relist tab ---------- */
 /* Estimated listing curve from three known points: lowest buyout (0%), average of the cheapest 15% of units, median (50%). */
 function flipFor(it, budget) {
@@ -592,7 +655,7 @@ function renderFlip() {
 }
 $('#fTable').addEventListener('click', ev => { const row = ev.target.closest('tr.row'); if (row && !ev.target.closest('a, th')) openChart(+row.dataset.id); });
 const flipInputs = { fBudget: 'budget', fDays: 'flipDays', fShare: 'share', fRate: 'minRate', fRoi: 'flipRoi', fMin: 'flipMin' };
-const syncShared = () => { for (const [id, k] of Object.entries({ ...flipInputs, sShare: 'share', sRate: 'minRate' })) if (document.activeElement !== $('#' + id)) $('#' + id).value = cfg[k]; $('#fSafe').checked = cfg.flipSafe; };
+const syncShared = () => { for (const [id, k] of Object.entries({ ...flipInputs, sShare: 'share', sRate: 'minRate', rRate: 'minRate' })) if (document.activeElement !== $('#' + id)) $('#' + id).value = cfg[k]; $('#fSafe').checked = cfg.flipSafe; $('#rType').value = cfg.rawType; $('#rScope').value = cfg.rawScope; };
 for (const [id, k] of Object.entries(flipInputs)) $('#' + id).oninput = ev => { const v = +ev.target.value; if (!(v >= 0) || (ev.target.min && v < +ev.target.min)) return; cfg[k] = v; saveCfg(); fSort.limit = 100; renderFlip(); };
 $('#fSafe').oninput = ev => { cfg.flipSafe = ev.target.checked; saveCfg(); renderFlip(); };
 
@@ -679,7 +742,7 @@ $('#xReset').oninput = ev => { cfg.reset = +ev.target.value; saveCfg(); renderCh
 function showTab(name) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === name));
-  if (name === 'charts') renderCharts(); if (name === 'craft') renderCraft(); if (name === 'suggest') renderSuggest(); if (name === 'flip') renderFlip();
+  if (name === 'charts') renderCharts(); if (name === 'craft') renderCraft(); if (name === 'suggest') renderSuggest(); if (name === 'flip') renderFlip(); if (name === 'raw') renderRaw();
   syncShared();
 }
 document.querySelector('nav').onclick = ev => { if (ev.target.dataset.tab) showTab(ev.target.dataset.tab); };
@@ -693,7 +756,7 @@ function renderAll() {
   if (!S.profs[cfg.prof]) cfg.prof = '';
   renderProfTabs();
   $('#cCut').value = ahCut(); $('#xReset').value = resetDow();
-  syncShared(); renderMovers(); renderMarket(); renderCraft(); renderSuggest(); renderFlip(); if ($('#charts').classList.contains('on')) renderCharts();
+  syncShared(); renderMovers(); renderMarket(); renderCraft(); renderSuggest(); renderFlip(); renderRaw(); if ($('#charts').classList.contains('on')) renderCharts();
 }
 $('#set').innerHTML = Object.entries(SETS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
 for (const k of ['region', 'set', 'faction']) { $('#' + k).value = cfg[k]; $('#' + k).onchange = ev => { cfg[k] = ev.target.value; if (k !== 'set') { cfg.cut = null; cfg.reset = null; } saveCfg(); load(false); }; }
