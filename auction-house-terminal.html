@@ -85,6 +85,7 @@ footer a { color: var(--s1); }
   <button data-tab="market" class="on">Market</button>
   <button data-tab="suggest">Suggested crafts</button>
   <button data-tab="craft">Crafting profit</button>
+  <button data-tab="flip">Buyout &amp; relist</button>
   <button data-tab="charts">Charts &amp; compare</button>
 </nav>
 <main>
@@ -139,6 +140,20 @@ footer a { color: var(--s1); }
     <p class="muted" style="font-size:12px">Profit per craft = product price × quantity made × (1 − AH cut) − reagent cost. Sold / day and sale rate show demand: a big profit on something that rarely sells is not worth much. Enchants are left out because they make no tradable item. Click a recipe's name for its reagents and what each costs; reagents not on the auction house (vendor items) get a price box there. Profit trend uses daily market values.</p>
   </section>
 
+  <section id="flip" class="tab">
+    <div class="bar">
+      <label><b style="color:var(--text)">Gold to spend</b> <input id="fBudget" type="number" min="1" step="10"></label>
+      <label title="Only suggest as many units as should sell within this many days">Sell within (days) <input id="fDays" type="number" min="1" max="30"></label>
+      <label title="How much of an item's daily sales you expect to win">My share of daily sales % <input id="fShare" type="number" min="1" max="100"></label>
+      <label>Min sale rate % <input id="fRate" type="number" min="0" max="100"></label>
+      <label>Min return % <input id="fRoi" type="number" min="0"></label>
+      <label>Min profit (gold) <input id="fMin" type="number" min="0" step="0.5"></label>
+      <label title="Hide ideas that need the item to sell for more than it usually has over the last 14 days"><input id="fSafe" type="checkbox"> Only up to the item’s usual price</label>
+    </div>
+    <div class="card"><h2>Items where buying the cheap listings and relisting higher could pay</h2><div class="sub" id="fSub"></div><div class="tablewrap"><table id="fTable"></table></div></div>
+    <p class="muted" style="font-size:12px">How this is worked out: the price feed gives three points for each item’s listings (the lowest buyout, the average of the cheapest 15% of units, and the median), not every listing. The tool draws a price curve through those points, then finds how many of the cheapest units you could buy so that the next listing up becomes the new lowest price, within your gold and within what should sell in your time limit. “Usual price” is the middle of the last 14 days of market value. <b>Check the real listings in game before buying</b>: the true cost can differ, other sellers can undercut you or post more, and items a vendor sells without limit cannot be cornered. Profit is after the auction house cut; deposits are not counted.</p>
+  </section>
+
   <section id="charts" class="tab">
     <div class="bar">
       <div class="suggest"><input id="xSearch" type="search" placeholder="Add item to compare…" style="width:260px"><ul id="xSuggest" hidden></ul></div>
@@ -169,7 +184,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 /* ---------- settings (localStorage) ---------- */
 const cfg = Object.assign({
   region: 'us', set: 'B', faction: 'alliance', watch: [], known: [], vendor: {}, compare: [],
-  names: {}, knownFilter: 'all', source: 'any', share: 25, minRate: 20, allProf: false, reset: null, cut: null, basis: 'minp', prof: '', skill: '', range: '30', mode: 'auto',
+  names: {}, budget: 100, flipDays: 3, flipRoi: 15, flipMin: 1, flipSafe: true, knownFilter: 'all', source: 'any', share: 25, minRate: 20, allProf: false, reset: null, cut: null, basis: 'minp', prof: '', skill: '', range: '30', mode: 'auto',
 }, (() => { try { return JSON.parse(localStorage.getItem('ah-terminal') || '{}'); } catch { return {}; } })());
 const saveCfg = () => { try { localStorage.setItem('ah-terminal', JSON.stringify(cfg)); } catch { } };
 const resetDow = () => cfg.reset ?? (cfg.region === 'eu' ? 3 : 2);
@@ -202,7 +217,7 @@ function ingest(raw) {
   const c = Object.fromEntries(items.fields.map((n, i) => [n, i]));
   for (const r of items.rows) {
     if (c.bkey !== undefined && r[c.bkey] !== '') continue; // skip "of the Bear" style variants
-    const it = { id: r[c.id], name: r[c.name] ?? `Item ${r[c.id]}`, q: r[c.q] ?? 1, minp: r[c.minp], mkt: r[c.mkt] ?? r[c.minp], qty: r[c.qty] ?? 0, c1: r[c.chg24] ?? null, spd: r[c.sold_per_day] ?? null, rate: r[c.sale_rate] ?? null };
+    const it = { id: r[c.id], name: r[c.name] ?? `Item ${r[c.id]}`, q: r[c.q] ?? 1, minp: r[c.minp], mkt: r[c.mkt] ?? r[c.minp], med: r[c.med] ?? null, n: r[c.n] ?? null, qty: r[c.qty] ?? 0, c1: r[c.chg24] ?? null, spd: r[c.sold_per_day] ?? null, rate: r[c.sale_rate] ?? null };
     S.items.set(it.id, it); S.names.set(it.id, it.name);
   }
   S.house = items.house ?? history?.house ?? null;
@@ -537,6 +552,50 @@ $('#sShare').oninput = ev => { cfg.share = Math.min(100, Math.max(1, +ev.target.
 $('#sRate').oninput = ev => { cfg.minRate = +ev.target.value || 0; saveCfg(); renderSuggest(); };
 $('#sAllProf').oninput = ev => { cfg.allProf = ev.target.checked; saveCfg(); renderSuggest(); };
 
+/* ---------- Buyout & relist tab ---------- */
+/* Estimated listing curve from three known points: lowest buyout (0%), average of the cheapest 15% of units, median (50%). */
+function flipFor(it, budget) {
+  if (!(it.med > it.minp) || it.qty < 10 || (it.n ?? 99) < 5 || !(it.spd >= 1) || (it.rate ?? 0) * 100 < cfg.minRate) return null;
+  const med = it.med, p15 = Math.min(med, Math.max(it.mkt, 2 * it.mkt - it.minp)), lo = it.minp, cut = ahCut() / 100;
+  const priceAt = f => f <= .15 ? lo + (p15 - lo) * f / .15 : p15 + (med - p15) * (f - .15) / .35;
+  const costPer = f => f <= .15 ? f * (lo + priceAt(f)) / 2 : .15 * (lo + p15) / 2 + (f - .15) * (p15 + priceAt(f)) / 2;   // per unit listed
+  const hist = lastN(S.hist.mkt.get(it.id), 14).filter(v => v != null).sort((a, b) => a - b), usual = hist.length >= 5 ? hist[hist.length >> 1] : null;
+  const cap = it.spd * cfg.share / 100 * cfg.flipDays;
+  let best = null;
+  const maxU = Math.min(Math.floor(it.qty / 2), Math.floor(cap)), step = Math.max(1, Math.floor(maxU / 60));
+  for (let units = step; units <= maxU; units += step) {
+    const f = units / it.qty, cost = costPer(f) * it.qty, sell = priceAt(f); if (cost > budget) break;
+    if (cfg.flipSafe && !(usual && sell <= usual * 1.1)) continue;
+    const profit = units * sell * (1 - cut) - cost;
+    if (profit > (best?.profit ?? 0)) best = { ...it, units, f, cost, sell, profit, roi: profit / cost * 100, usual, days: units / (it.spd * cfg.share / 100), over: usual ? (sell / usual - 1) * 100 : null };
+  }
+  return best && best.roi >= cfg.flipRoi && best.profit >= cfg.flipMin * 1e4 ? best : null;
+}
+const fSort = { k: 'profit', dir: -1, limit: 100 };
+const F_COLS = [{ t: 'Plan', tip: 'Part of the suggested way to spend your gold' }, { t: 'Item', k: 'name' }, { t: 'Buy', k: 'units', tip: 'Cheapest units to buy, and their share of everything listed' }, { t: 'Est. cost', k: 'cost' }, { t: 'Lowest now', k: 'minp' }, { t: 'Relist at', k: 'sell', tip: 'Estimated price of the next listing above the ones you buy' }, { t: 'Usual price', k: 'usual', tip: 'Middle market value of the last 14 days' }, { t: 'Est. profit', k: 'profit' }, { t: 'Return', k: 'roi' }, { t: 'Sold / day', k: 'spd' }, { t: 'Days to sell', k: 'days', tip: 'At your share of daily sales' }, { t: 'Price check' }];
+function renderFlip() {
+  const budget = cfg.budget * 1e4, rows = [];
+  for (const it of S.items.values()) { const f = flipFor(it, budget); if (f) rows.push(f); }
+  // suggested plan: best return first until the gold runs out
+  let left = budget, planCost = 0, planProfit = 0; const plan = new Set();
+  for (const r of [...rows].sort((a, b) => b.roi - a.roi)) if (r.cost <= left && plan.size < 10) { plan.add(r.id); left -= r.cost; planCost += r.cost; planProfit += r.profit; }
+  $('#fSub').innerHTML = rows.length ? `${rows.length} ideas that fit ${goldTxt(budget)}. Suggested plan (✓, best return first, up to 10 items): <b>${plan.size} items for ${goldTxt(planCost)}</b>, estimated profit <b class="up">${goldTxt(planProfit)}</b>, leaving ${goldTxt(left)} unspent. Each row on its own fits your gold; together only the ✓ rows do.` : '';
+  sortRows(rows, fSort);
+  $('#fTable').innerHTML = headHtml(F_COLS, fSort) + '<tbody>' + (rows.slice(0, fSort.limit).map(r => `<tr class="row ${plan.has(r.id) ? 'known' : ''}" data-id="${r.id}">
+    <td>${plan.has(r.id) ? '<span class="kn on">✓ Plan</span>' : ''}</td><td class="name">${itemLink(r.id, r.name, r.q)}</td><td>${r.units.toLocaleString()} <span class="muted">(${Math.round(r.units / r.qty * 100)}% of ${r.qty.toLocaleString()})</span></td><td>${gold(r.cost)}</td><td>${gold(r.minp)}</td><td><b>${gold(r.sell)}</b></td><td>${gold(r.usual)}</td>
+    <td class="up">▲ ${gold(r.profit)}</td><td>${Math.round(r.roi)}%</td><td>${num(r.spd)}</td><td>${r.days < 1 ? 'under 1' : r.days.toFixed(1)}</td>
+    <td>${r.over == null ? '<span class="muted">? no price history</span>' : r.over <= 10 ? '<span class="up">✓ at or near usual</span>' : `<span class="down">⚠ ${Math.round(r.over)}% above usual</span>`}</td></tr>`).join('')
+    || `<tr><td colspan="12" class="empty">${S.items.size ? 'Nothing fits these settings right now. Try more gold, more days, a lower minimum return or profit, or untick “Only up to the item’s usual price”.' : 'No data yet.'}</td></tr>`)
+    + (rows.length > fSort.limit ? `<tr><td colspan="12" style="text-align:center"><button id="fMore">Show more</button></td></tr>` : '') + '</tbody>';
+  bindSort($('#fTable'), fSort, renderFlip);
+  if ($('#fMore')) $('#fMore').onclick = () => { fSort.limit += 200; renderFlip(); };
+}
+$('#fTable').addEventListener('click', ev => { const row = ev.target.closest('tr.row'); if (row && !ev.target.closest('a, th')) openChart(+row.dataset.id); });
+const flipInputs = { fBudget: 'budget', fDays: 'flipDays', fShare: 'share', fRate: 'minRate', fRoi: 'flipRoi', fMin: 'flipMin' };
+const syncShared = () => { for (const [id, k] of Object.entries({ ...flipInputs, sShare: 'share', sRate: 'minRate' })) if (document.activeElement !== $('#' + id)) $('#' + id).value = cfg[k]; $('#fSafe').checked = cfg.flipSafe; };
+for (const [id, k] of Object.entries(flipInputs)) $('#' + id).oninput = ev => { const v = +ev.target.value; if (!(v >= 0) || (ev.target.min && v < +ev.target.min)) return; cfg[k] = v; saveCfg(); fSort.limit = 100; renderFlip(); };
+$('#fSafe').oninput = ev => { cfg.flipSafe = ev.target.checked; saveCfg(); renderFlip(); };
+
 /* ---------- Charts tab ---------- */
 function openChart(id) { if (!cfg.compare.includes(id)) cfg.compare = [...cfg.compare, id].slice(-COLORS.length); saveCfg(); showTab('charts'); }
 const colorOf = id => COLORS[cfg.compare.indexOf(id)];
@@ -620,7 +679,8 @@ $('#xReset').oninput = ev => { cfg.reset = +ev.target.value; saveCfg(); renderCh
 function showTab(name) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === name));
-  if (name === 'charts') renderCharts(); if (name === 'craft') renderCraft(); if (name === 'suggest') renderSuggest();
+  if (name === 'charts') renderCharts(); if (name === 'craft') renderCraft(); if (name === 'suggest') renderSuggest(); if (name === 'flip') renderFlip();
+  syncShared();
 }
 document.querySelector('nav').onclick = ev => { if (ev.target.dataset.tab) showTab(ev.target.dataset.tab); };
 function renderProfTabs() {
@@ -633,7 +693,7 @@ function renderAll() {
   if (!S.profs[cfg.prof]) cfg.prof = '';
   renderProfTabs();
   $('#cCut').value = ahCut(); $('#xReset').value = resetDow();
-  renderMovers(); renderMarket(); renderCraft(); renderSuggest(); if ($('#charts').classList.contains('on')) renderCharts();
+  syncShared(); renderMovers(); renderMarket(); renderCraft(); renderSuggest(); renderFlip(); if ($('#charts').classList.contains('on')) renderCharts();
 }
 $('#set').innerHTML = Object.entries(SETS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
 for (const k of ['region', 'set', 'faction']) { $('#' + k).value = cfg[k]; $('#' + k).onchange = ev => { cfg[k] = ev.target.value; if (k !== 'set') { cfg.cut = null; cfg.reset = null; } saveCfg(); load(false); }; }
